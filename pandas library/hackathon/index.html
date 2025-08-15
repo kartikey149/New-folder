@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Certificate Verification System</title>
+    <style>
+        body { font-family: sans-serif; margin: 20px; }
+        .container { display: flex; justify-content: space-around; margin-top: 30px; }
+        .section { border: 1px solid #ccc; padding: 20px; border-radius: 8px; width: 45%; }
+        input, button { margin: 8px 0; padding: 10px; width: 100%; box-sizing: border-box; }
+        #verificationResult, #issueResult { margin-top: 15px; padding: 10px; border-radius: 5px; }
+        .valid { background-color: #d4edda; color: #155724; border: 1px solid #c3e6cb; }
+        .invalid { background-color: #f8d7da; color: #721c24; border: 1px solid #f5c6cb; }
+        .tampered { background-color: #fff3cd; color: #856404; border: 1px solid #ffeeba; }
+        #qrScannerVideo { width: 100%; max-width: 400px; display: block; margin: 10px auto; }
+        #qrCodeImage { width: 100%; max-width: 200px; display: block; margin-top: 10px; }
+    </style>
+</head>
+<body>
+    <h1>Certificate Verification System</h1>
+
+    <div class="container">
+        <div class="section">
+            <h2>Verify Certificate</h2>
+            <input type="text" id="certIdInput" placeholder="Enter Certificate ID">
+            <button onclick="verifyById()">Verify by ID</button>
+
+            <h3>Scan QR Code</h3>
+            <video id="qrScannerVideo" autoplay></video>
+            <button onclick="startQrScanner()">Start QR Scanner</button>
+            <p id="qrScanResult"></p>
+
+            <div id="verificationResult"></div>
+        </div>
+
+        <div class="section">
+            <h2>Issue New Certificate (Admin/Issuer)</h2>
+            <input type="text" id="issueCertType" placeholder="Certificate Type (e.g., Caste)">
+            <input type="text" id="issueHolderName" placeholder="Holder Name">
+            <input type="date" id="issueDate" placeholder="Date of Issue">
+            <input type="text" id="issueAuthority" placeholder="Issuing Authority">
+            <textarea id="issueContent" placeholder="Certificate content (text or a summary for hash)"></textarea>
+            <button onclick="issueCertificate()">Issue Certificate</button>
+            <div id="issueResult"></div>
+            <img id="qrCodeImage" alt="Generated QR Code">
+        </div>
+    </div>
+
+    <script src="https://unpkg.com/jsqr@1.4.0/dist/jsQR.js"></script>
+    <script>
+        const backendUrl = 'http://127.0.0.1:5000'; // Flask backend URL
+
+        async function verifyById() {
+            const certId = document.getElementById('certIdInput').value;
+            const resultDiv = document.getElementById('verificationResult');
+            resultDiv.className = '';
+            resultDiv.innerHTML = 'Verifying...';
+
+            try {
+                const response = await fetch(${backendUrl}/api/certificates/verify?id=${certId});
+                const data = await response.json();
+
+                if (response.ok) {
+                    resultDiv.className = 'valid';
+                    resultDiv.innerHTML = `
+                        <p><strong>Status:</strong> ${data.status}</p>
+                        <p><strong>Message:</strong> ${data.message}</p>
+                        <p><strong>Holder:</strong> ${data.certificate_details.holder_name}</p>
+                        <p><strong>Type:</strong> ${data.certificate_details.certificate_type}</p>
+                        <p><strong>Issued:</strong> ${data.certificate_details.date_of_issue} by ${data.certificate_details.issuing_authority}</p>
+                    `;
+                } else {
+                    resultDiv.className = 'invalid';
+                    resultDiv.innerHTML = <p><strong>Status:</strong> ${data.status || 'Error'}</p><p><strong>Message:</strong> ${data.message}</p>;
+                }
+            } catch (error) {
+                console.error('Error during verification:', error);
+                resultDiv.className = 'invalid';
+                resultDiv.innerHTML = '<p>An error occurred. Please try again.</p>';
+            }
+        }
+
+        async function issueCertificate() {
+            const certType = document.getElementById('issueCertType').value;
+            const holderName = document.getElementById('issueHolderName').value;
+            const issueDate = document.getElementById('issueDate').value;
+            const authority = document.getElementById('issueAuthority').value;
+            const content = document.getElementById('issueContent').value;
+            const resultDiv = document.getElementById('issueResult');
+            const qrImage = document.getElementById('qrCodeImage');
+
+            resultDiv.className = '';
+            resultDiv.innerHTML = 'Issuing...';
+            qrImage.src = '';
+
+            try {
+                const response = await fetch(${backendUrl}/api/certificates/issue, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        certificate_type: certType,
+                        holder_name: holderName,
+                        date_of_issue: issueDate,
+                        issuing_authority: authority,
+                        certificate_content: content // For generating hash
+                    })
+                });
+                const data = await response.json();
+
+                if (response.ok) {
+                    resultDiv.className = 'valid';
+                    resultDiv.innerHTML = `
+                        <p><strong>Success!</strong> Certificate ID: ${data.certificate.certificate_id}</p>
+                        <p>${data.message}</p>
+                    `;
+                    if (data.qr_code_image_base64) {
+                        qrImage.src = data:image/png;base64,${data.qr_code_image_base64};
+                    }
+                } else {
+                    resultDiv.className = 'invalid';
+                    resultDiv.innerHTML = <p><strong>Error:</strong> ${data.error}</p>;
+                }
+            } catch (error) {
+                console.error('Error during issuance:', error);
+                resultDiv.className = 'invalid';
+                resultDiv.innerHTML = '<p>An error occurred. Please try again.</p>';
+            }
+        }
+
+        let videoStream = null;
+        let animationFrameId = null;
+
+        async function startQrScanner() {
+            const video = document.getElementById('qrScannerVideo');
+            const resultParagraph = document.getElementById('qrScanResult');
+
+            if (videoStream) {
+                videoStream.getTracks().forEach(track => track.stop());
+                videoStream = null;
+                cancelAnimationFrame(animationFrameId);
+                resultParagraph.textContent = '';
+                video.style.display = 'none'; // Hide video when stopped
+                return;
+            }
+
+            try {
+                videoStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" } });
+                video.srcObject = videoStream;
+                video.setAttribute("playsinline", true); // required to tell iOS safari we don't want fullscreen
+                video.play();
+                video.style.display = 'block'; // Show video when started
+
+                const canvas = document.createElement('canvas');
+                const ctx = canvas.getContext('2d');
+
+                function tick() {
+                    if (video.readyState === video.HAVE_ENOUGH_DATA) {
+                        canvas.height = video.videoHeight;
+                        canvas.width = video.videoWidth;
+                        ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+                        const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+                        const code = jsQR(imageData.data, imageData.width, imageData.height, {
+                            inversionAttempts: "dontInvert",
+                        });
+
+                        if (code) {
+                            resultParagraph.textContent = QR Code Detected: ${code.data};
+                            // Assuming QR data is a URL like http://localhost:5000/verify?id=YOUR_CERT_ID
+                            const urlParams = new URLSearchParams(new URL(code.data).search);
+                            const certId = urlParams.get('id');
+                            if (certId) {
+                                document.getElementById('certIdInput').value = certId;
+                                verifyById();
+                                stopQrScanner(); // Stop scanning after successful detection
+                                return;
+                            }
+                        }
+                    }
+                    animationFrameId = requestAnimationFrame(tick);
+                }
+                tick();
+
+            } catch (err) {
+                console.error("Error accessing camera:", err);
+                resultParagraph.textContent = "Error: Could not access camera. Please check permissions.";
+            }
+        }
+
+        function stopQrScanner() {
+            if (videoStream) {
+                videoStream.getTracks().forEach(track => track.stop());
+                videoStream = null;
+                cancelAnimationFrame(animationFrameId);
+                document.getElementById('qrScannerVideo').style.display = 'none';
+                document.getElementById('qrScanResult').textContent = '';
+            }
+        }
+    </script>
+</body>
+</html>
